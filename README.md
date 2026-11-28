@@ -4,6 +4,8 @@
 
 适用于 **SPlayer 3.1.1**（Electron 41.7.1 + Vue 3）。
 
+> SPlayer 上游仓库已归档（2026-07-17 转只读），后续开发在 [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next)。
+
 ## 效果
 
 ```
@@ -136,9 +138,7 @@ RX("Playing")   // 不是 "playing"
 | SPlayer | 3.1.1 已验证；其他版本需重新定位代码位置 |
 | macOS | 需要 Touch Bar 硬件 |
 | 签名 | adhoc，改完不用重签 |
-| DevNext | 未测试 |
-
-SPlayer 上游已停止大版本更新，这个补丁可以长期使用。
+| SPlayer-Next | 未测试 |
 
 ## 许可
 
