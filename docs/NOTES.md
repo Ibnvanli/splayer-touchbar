@@ -289,3 +289,78 @@ To say you got something, and it's all m...
 - 只测了 SPlayer 3.1.1
 - 歌词请求间隔 5 秒，切歌时最多延迟 5 秒才更新
 - 长歌词截断到 40 字符（Touch Bar 宽度限制）
+
+## 九、最终布局演进
+
+初版布局是「按钮 | 歌词 | 时间 | 词」，用了 `TouchBarSpacer({size:"flexible"})`。
+
+问题：**歌词一变长，右边的时间和按钮就被推着走**。
+
+对比两帧：
+
+```
+歌词 38 字符 → 时间在 x≈700
+歌词  7 字符 → 时间在 x≈480
+```
+
+差 220px，正好是 31 个字符的宽度。
+
+### 试过但无效：补空格固定宽度
+
+```javascript
+const padTo = (s) => s + " ".repeat(Math.max(0, 40 - s.length));
+```
+
+`TouchBarLabel` 会**吃掉行尾空格**，宽度仍然按实际文字算，控件照样漂移。
+
+### 有效方案：歌词放最后
+
+```
+[⏮] [⏸] [⏭]   3:33 / 5:28   [词]   歌词...
+ └─────────── 位置固定 ───────────┘   └─ 往右伸 ─┘
+```
+
+`items` 从左往右排，最后一项宽度变化不影响前面任何元素。
+
+代价：歌词区变窄。可用视觉宽度约 26 格（英文 26 字 / 中文 13 字）。
+
+### 长歌词分页
+
+不用滚动（切词难看、跳回突兀），改成按词边界分页翻转：
+
+```javascript
+const splitPages = (t) => {
+  if (vw(t) <= FIXED_W) return [t];
+  // 在 FIXED_W 视觉宽度内找最后一个空格断页
+};
+```
+
+视觉宽度计算：中文算 2，其它算 1。
+
+翻页速度跟本句时长走：
+
+```javascript
+per = lineMs / pages.length;
+per = clamp(per, 1100, 3000);   // 太快看不清，太慢跟不上
+```
+
+## 十、最终结构
+
+```
+items: [
+  prevBtn, playBtn, nextBtn,
+  spacer(small),
+  timeLabel,
+  spacer(small),
+  lyricBtn,
+  spacer(small),
+  lyricLabel,          ← 最后一项，宽度可变
+]
+```
+
+参数：
+
+```javascript
+const FIXED_W = 26;    // 歌词区视觉宽度
+const PAGE_MS = 1600;  // 默认页时长（自适应时被覆盖）
+```

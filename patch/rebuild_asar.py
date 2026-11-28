@@ -68,12 +68,13 @@ def main():
     print(f"  调整 {cnt} 个文件 offset")
 
     new_json = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    pad = (4 - len(new_json) % 4) % 4
+    json_len = len(new_json)              # ← padding 前的真实长度
+    pad = (4 - json_len % 4) % 4
     new_json += b"\x00" * pad
-    new_aligned = len(new_json)
+    new_aligned = len(new_json)           # ← padding 后的长度
 
     out = bytearray()
-    out += struct.pack("<IIII", 4, 8 + new_aligned, 4 + new_aligned, len(new_json))
+    out += struct.pack("<IIII", 4, 8 + new_aligned, 4 + new_aligned, json_len)
     out += new_json
     out += data[data_start:data_start+old_off]
     out += new_content
@@ -87,7 +88,7 @@ def main():
         d2 = f.read()
     a, b, c, e = struct.unpack("<IIII", d2[:16])
     al = (e + 3) & ~3
-    assert b == 8 + al
+    assert b == 8 + al, f"hdr_size 校验失败 {b} != {8+al}"
     h2 = json.loads(d2[16:16+e].decode("utf-8").rstrip("\x00"))
     n2 = h2
     for p in parts:

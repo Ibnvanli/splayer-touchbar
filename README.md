@@ -1,87 +1,109 @@
 # SPlayer Touch Bar
 
-给 [SPlayer](https://github.com/SPlayer-Dev/SPlayer) 加 Touch Bar 支持的补丁。
+给 [SPlayer](https://github.com/SPlayer-Dev/SPlayer) 加 Touch Bar 支持的补丁工具。
 
 适用于 **SPlayer 3.1.1**（Electron 41.7.1 + Vue 3）。
 
 ## 效果
 
-Touch Bar 上显示一条完整的播放控制栏：
-
 ```
-[⏮] [⏸/▶] [⏭]    当前歌词一行    0:36 / 2:55    [词]
+[⏮] [⏸/▶] [⏭]   3:33 / 5:28   [词]   THANK YOU FOR THE HOPE,
 ```
 
 | 元素 | 功能 |
 |---|---|
 | ⏮ / ⏸▶ / ⏭ | 上一首、播放暂停、下一首 |
-| 中间文字 | 实时显示当前正在唱的那句歌词 |
 | 时间 | 播放进度 / 总时长 |
 | 词 | 切换桌面歌词窗口 |
+| 歌词 | 实时显示当前唱的那一句 |
 
-播放/暂停图标会跟随状态切换。歌词随进度滚动。
-
-## 为什么需要这个
-
-SPlayer 本身没有 Touch Bar 支持。而 M1/M2 时代的 13 寸 MacBook Pro 有这条硬件，放着不用可惜。
-
-Electron 官方提供了 `TouchBar` API，但 SPlayer 没有接入。这个补丁就是把它接上。
+长歌词按词边界自动分页翻转，翻页速度跟随该句时长自适应。
 
 ## 安装
 
-### 前置
-
-- macOS（有 Touch Bar 的机型）
-- SPlayer 3.1.1 已安装
-- Node.js 20+
-
-### 步骤
+需要 Node.js 20+ / Python 3。
 
 ```bash
-# 1. 备份原版 asar
-cp "/Applications/Splayer.app/Contents/Resources/app.asar" ~/app.asar.backup
-
-# 2. 解出主进程代码
-npx asar extract-file "/Applications/Splayer.app/Contents/Resources/app.asar" out/main/index.js
-
-# 3. 应用补丁（手工注入，见 patch/INJECT.md）
-#    或者直接用现成的：patch/splayer_main_patched.js
-
-# 4. 重建 asar
-python3 patch/rebuild2.py
-
-# 5. 装回去
-cp app.asar.v2 "/Applications/Splayer.app/Contents/Resources/app.asar"
-
-# 6. 重启 SPlayer
-killall SPlayer; open -a Splayer
+git clone https://github.com/Ibnvanli/splayer-touchbar.git
+cd splayer-touchbar
+./install.sh
 ```
 
-### 验证
+脚本会自动备份原版 asar、解包、注入、重建、安装、重启。
 
-播一首歌，看 Touch Bar。应该出现五个元素。
+自定义路径：
+
+```bash
+./install.sh /Applications/SPlayer.app
+```
 
 ## 还原
 
+安装时会把原始 asar 备份到临时目录，结束时打印路径。默认：
+
 ```bash
-cp ~/app.asar.backup "/Applications/Splayer.app/Contents/Resources/app.asar"
+cp /tmp/xxx/app.asar.orig "/Applications/Splayer.app/Contents/Resources/app.asar"
 killall SPlayer; open -a Splayer
 ```
 
-## 技术细节
+## 手动步骤
 
-完整踩坑记录见 [docs/NOTES.md](docs/NOTES.md)。
+```bash
+# 1. 备份
+cp "/Applications/Splayer.app/Contents/Resources/app.asar" ~/app.asar.orig
 
-几个关键点：
+# 2. 解出主进程
+npx asar extract-file ~/app.asar.orig out/main/index.js
 
-**主进程是 ESM**
+# 3. 注入
+python3 patch/inject.py index.js index.patched.js
+
+# 4. 重建 asar
+python3 patch/rebuild_asar.py ~/app.asar.orig index.patched.js ~/app.asar.new
+
+# 5. 装回去
+cp ~/app.asar.new "/Applications/Splayer.app/Contents/Resources/app.asar"
+
+# 6. 重启
+killall SPlayer; env -u ELECTRON_RUN_AS_NODE open -a Splayer
+```
+
+## 结构
+
+```
+.
+├── install.sh                 一键安装
+├── patch/
+│   ├── inject.py              注入 TouchBar（5 处改动）
+│   └── rebuild_asar.py        精确替换 asar 内单个文件
+└── docs/
+    ├── INJECT.md              每处改动的详细说明
+    └── NOTES.md               完整技术记录
+```
+
+仓库不含 SPlayer 的任何代码，注入脚本处理的是你本机的文件。
+
+## 原理
+
+SPlayer 用的是 Electron，官方提供 `TouchBar` API 但没接入。这个工具在主进程里补上：
 
 ```javascript
-// ✗ 会静默失败
-require("fs").appendFileSync(...)
+const { TouchBarButton, TouchBarLabel, TouchBarSpacer } = TouchBar;
+win.setTouchBar(new TouchBar({ items: [...] }));
+```
 
-// ✓ 正确
-import { appendFileSync } from "fs";
+按钮通过 SPlayer 已有的 IPC 通道控制播放（`play` / `pause` / `playPrev` / `playNext`），
+歌词从 `desktop-lyric:update-data` 拿，进度从 `set-progress` 拿。
+
+## 踩过的坑
+
+完整记录见 [docs/NOTES.md](docs/NOTES.md)。挑几个：
+
+**主进程是 ESM，没有 `require`**
+
+```javascript
+require("fs").appendFileSync(...)   // ✗ 抛异常后被 catch 吞掉
+import { appendFileSync } from "fs"; // ✓
 ```
 
 **播放状态值首字母大写**
@@ -90,44 +112,36 @@ import { appendFileSync } from "fs";
 RX("Playing")   // 不是 "playing"
 ```
 
-**时间单位是毫秒**
+**时间是毫秒不是秒**
 
-`set-progress` 传的 `currentTime: 64004` 是毫秒，不是秒。
+`set-progress` 传的 `currentTime: 64004` 是毫秒。
 
-**歌词需要主动请求**
+**歌词不在 `play-lyric-change` 里**
 
-`play-lyric-change` 通道不带歌词数组。要发 `desktop-lyric:request-data` 让渲染进程回一份完整的。
+那个通道只带时间。要主动发 `desktop-lyric:request-data` 让渲染进程回完整数据。
 
 **asar 不能整体重打包**
 
-`better-sqlite3` 等原生模块必须留在 `app.asar.unpacked`。必须精确替换单个文件并调整 header offset。
+`better-sqlite3` 等原生模块必须留在 `app.asar.unpacked`，重打包会丢 `unpacked` 标记。
+必须精确替换单个文件并调整 header 里 378 个 offset。
+
+**`TouchBarLabel` 会吃掉行尾空格**
+
+想靠补空格固定宽度不行，后面控件还是会跟着漂。解法是把歌词放到 items 最后。
 
 ## 兼容性
 
 | 项目 | 说明 |
 |---|---|
-| SPlayer 版本 | 3.1.1（其他版本需重新定位代码位置） |
+| SPlayer | 3.1.1 已验证；其他版本需重新定位代码位置 |
 | macOS | 需要 Touch Bar 硬件 |
 | 签名 | adhoc，改完不用重签 |
-| DevNext 版本 | 未测试 |
+| DevNext | 未测试 |
 
 SPlayer 上游已停止大版本更新，这个补丁可以长期使用。
 
-## 结构
-
-```
-.
-├── README.md
-├── docs/
-│   ├── NOTES.md              完整技术记录
-│   └── INJECT.md             手工注入步骤
-└── patch/
-    ├── splayer_main_patched.js   已打好补丁的主进程（2.1MB）
-    └── rebuild2.py               asar 精确替换脚本
-```
-
 ## 许可
 
-补丁代码 MIT。
+本仓库代码 MIT。
 
-SPlayer 本身是 AGPL-3.0，这个补丁是对其运行产物的修改，不包含原项目源码。
+SPlayer 本身是 AGPL-3.0。本工具修改的是其运行产物，不分发原项目代码。
