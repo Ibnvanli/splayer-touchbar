@@ -1,0 +1,9 @@
+# asar 产物
+*.asar
+*.asar.v2
+app.asar.*
+
+# 临时文件
+*.log
+.DS_Store
+node_modules/
