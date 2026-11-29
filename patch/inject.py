@@ -20,7 +20,7 @@ TB_BLOCK = r"""    // ===== TouchBar 注入 =====
     try {
       if (TouchBar) {
         const { TouchBarButton, TouchBarLabel, TouchBarSpacer } = TouchBar;
-        const tbState = { playing: false, cur: 0, dur: 0, lines: [], idx: -1, isMs: true, fullText: "", pages: [], pageIdx: 0, pageMs: 1600 };
+        const tbState = { playing: false, cur: 0, dur: 0, lines: [], idx: -1, isMs: true, fullText: "", scrollPos: 0, dwell: 0 };
         const sendCmd = (cmd) => {
           try {
             if (!this.win || this.win.isDestroyed()) return;
@@ -44,7 +44,7 @@ TB_BLOCK = r"""    // ===== TouchBar 注入 =====
         };
         const pickLine = () => {
           const L = tbState.lines;
-          if (!L || !L.length) { lyricLabel.label = padTo("♪"); return; }
+          if (!L || !L.length) { lyricLabel.label = "♪"; return; }
           const t = tbState.cur;
           let f = -1;
           for (let i = 0; i < L.length; i++) {
@@ -64,92 +64,89 @@ TB_BLOCK = r"""    // ===== TouchBar 注入 =====
               const e0 = L[f].endTime || 0;
               if (e0 > s0) lineMs = e0 - s0;
             }
-            setLyric(txt || "♪", lineMs);
+            setLyric(txt || "♪");
           }
         };
 
-        // ===== 长歌词：按词分页翻转 =====
-        const MAX_LEN = 34;        // 单页最多字符数
-        const PAGE_MS = 1600;      // 默认每页停留（有句长时自适应）
-        const FIXED_W = 26;        // 歌词区可用视觉宽度（中文算 2）
+        // ===== 长歌词：跑马灯滚动 =====
+        const MAX_W = 34;        // 歌词区视觉宽度（中文算 2）
+        const STEP_MS = 280;     // 每格毫秒
+        const DWELL = 2;         // 滚完停顿格数
+
+        // 东亚宽字符判定（中文/日文/韩文/全角 才算 2，俄文等=1）
+        const isWide = (cp) => {
+          return (cp >= 0x1100 && cp <= 0x115F) ||   // 韩文字母
+                 (cp >= 0x2E80 && cp <= 0xA4CF) ||   // 中日韩部首~彝文
+                 (cp >= 0xAC00 && cp <= 0xD7A3) ||   // 韩文音节
+                 (cp >= 0xF900 && cp <= 0xFAFF) ||   // 兼容汉字
+                 (cp >= 0xFE30 && cp <= 0xFE6F) ||   // 兼容形式
+                 (cp >= 0xFF00 && cp <= 0xFF60) ||   // 全角
+                 (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+                 (cp >= 0x1F300 && cp <= 0x1F9FF) || // emoji
+                 (cp >= 0x20000 && cp <= 0x3FFFD);   // 扩展区
+        };
+        const cw = (ch) => isWide(ch.codePointAt(0)) ? 2 : 1;
 
         // 视觉宽度
         const vw = (s) => {
           let w = 0;
-          for (let i = 0; i < s.length; i++) {
-            w += s.charCodeAt(i) > 255 ? 2 : 1;
-          }
+          for (const ch of s) w += cw(ch);
           return w;
         };
 
-        // 只用截断，不补空格（歌词已在最右，补空格会被裁掉）
-        const padTo = (s) => {
-          const t = s || "";
-          if (vw(t) <= FIXED_W) return t;
-          let out = "", acc = 0;
-          for (let i = 0; i < t.length; i++) {
-            const cw = t.charCodeAt(i) > 255 ? 2 : 1;
-            if (acc + cw > FIXED_W) break;
-            out += t[i]; acc += cw;
+        // 从 start 起取一屏（视觉宽度 MAX_W）
+        const wnd = (t, start) => {
+          let out = "", acc = 0, i = start;
+          while (i < t.length && acc < MAX_W) {
+            const ch = String.fromCodePoint(t.codePointAt(i));
+            const w = cw(ch);
+            if (acc + w > MAX_W) break;
+            out += ch; acc += w; i += ch.length;
           }
           return out;
         };
 
-        // 按词边界切页
-        const splitPages = (t) => {
-          if (!t) return ["♪"];
-          if (vw(t) <= FIXED_W) return [t];
-          const pages = [];
-          let rest = t.trim();
-          let guard = 0;
-          while (rest.length > 0 && guard++ < 20) {
-            if (vw(rest) <= FIXED_W) { pages.push(rest); break; }
-            // 在视觉宽度 FIXED_W 内找最后一个空格
-            let acc = 0, cut = -1;
-            for (let i = 0; i < rest.length; i++) {
-              const cw = rest.charCodeAt(i) > 255 ? 2 : 1;
-              if (acc + cw > FIXED_W) break;
-              acc += cw;
-              if (rest[i] === " ") cut = i;
-            }
-            if (cut <= 0) cut = Math.max(1, Math.floor(rest.length / 2));
-            pages.push(rest.slice(0, cut).trim());
-            rest = rest.slice(cut).trim();
-          }
-          return pages.length ? pages : [t];
+        const setLyric = (txt) => {
+          const t = txt || "♪";
+          // 同一句不重复初始化（否则每 5 秒的数据刷新会把滚动打回开头）
+          if (t === tbState.fullText) return;
+          tbState.fullText = t;
+          tbState.scrollPos = 0;
+          tbState.dwell = 0;
+          lyricLabel.label = (vw(t) <= MAX_W) ? t : wnd(t, 0);
         };
 
-        let pageTimer = null;
-        const setLyric = (txt, lineMs) => {
-          const pages = splitPages(txt);
-          tbState.fullText = txt;
-          tbState.pages = pages;
-          tbState.pageIdx = 0;
+        // 常驻滚动定时器
+        setInterval(() => {
+          const t = tbState.fullText;
+          if (!t) { lyricLabel.label = "♪"; return; }
+          if (vw(t) <= MAX_W) { lyricLabel.label = t; return; }
 
-          // 单页直接显示
-          if (pages.length === 1) {
-            if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
-            lyricLabel.label = padTo(pages[0]);
-            return;
-          }
+          const pos = tbState.scrollPos;
+          const total = t.length;
 
-          // 多页：按句长自适应翻页
-          lyricLabel.label = padTo(pages[0]);
-          if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
-          let per = PAGE_MS;
-          if (lineMs && lineMs > 0) {
-            per = Math.round(lineMs / pages.length);
-            if (per < 1100) per = 1100;
-            if (per > 3000) per = 3000;
+          // 滚到最后一个字就停，不让画面滚成空白
+          if (pos < total - 1) {
+            tbState.scrollPos = pos + 1;
+            lyricLabel.label = wnd(t, pos + 1);
+          } else if (tbState.dwell < DWELL) {
+            tbState.dwell++;
+          } else {
+            tbState.scrollPos = 0;
+            tbState.dwell = 0;
+            lyricLabel.label = wnd(t, 0);
           }
-          tbState.pageMs = per;
-          pageTimer = setInterval(() => {
-            if (!tbState.pages || tbState.pages.length <= 1) return;
-            tbState.pageIdx = (tbState.pageIdx + 1) % tbState.pages.length;
-            lyricLabel.label = padTo(tbState.pages[tbState.pageIdx]);
-          }, per);
-        };
+        }, STEP_MS);
+
         const tbApi = {
+          clearLyric: () => {
+            tbState.fullText = "";
+            tbState.scrollPos = 0;
+            tbState.dwell = 0;
+            tbState.lines = [];
+            tbState.idx = -1;
+            lyricLabel.label = "♪";
+          },
           touchBar: new TouchBar({ items: [
             prevBtn, playBtn, nextBtn,
             new TouchBarSpacer({ size: "small" }),
@@ -158,16 +155,18 @@ TB_BLOCK = r"""    // ===== TouchBar 注入 =====
             lyricBtn,
             new TouchBarSpacer({ size: "small" }),
             lyricLabel,
+            new TouchBarSpacer({ size: "flexible" }),
           ]}),
           setPlaying: (v) => { tbState.playing = !!v; playBtn.label = v ? "⏸" : "▶"; },
           setProgress: (c, d) => {
             if (!isFinite(c)) return;
-            if (c > 5000) { tbState.isMs = true; tbState.cur = c / 1000; }
-            else { tbState.isMs = false; tbState.cur = c; }
-            if (isFinite(d) && d > 0) {
+            // 单位只看 duration（currentTime 在歌开头很小，会误判成秒）
+            if (isFinite(d) && d > 1000) {
+              tbState.isMs = d > 10000;
               tbState.dur = tbState.isMs ? d / 1000 : d;
             }
-            if (tbState.dur > 0) timeLabel.label = fmt(tbState.cur) + " / " + fmt(tbState.dur);
+            tbState.cur = tbState.isMs ? c / 1000 : c;
+            if (tbState.dur > 0) timeLabel.label = fmt(tbState.cur) + "/" + fmt(tbState.dur);
             pickLine();
           },
           setLyrics: (lrc, yrc) => {
@@ -194,7 +193,7 @@ TB_BLOCK = r"""    // ===== TouchBar 注入 =====
     // ===== TouchBar 结束 =====
 """
 
-# ---------- 五处改动 ----------
+# ---------- 六处改动 ----------
 
 EDITS = [
     (
@@ -221,23 +220,18 @@ EDITS = [
     ),
     (
         "播放进度",
-        """  ipcMain.on("set-progress", (_, options) => {
-    const { currentTime, duration } = options;
-    if (currentTime === void 0 || duration === void 0) return;""",
-        """  ipcMain.on("set-progress", (_, options) => {
-    const { currentTime, duration } = options;
-    if (currentTime === void 0 || duration === void 0) return;
+        """    if (currentTime === void 0 || duration === void 0) return;
+    socketService.broadcast({""",
+        """    if (currentTime === void 0 || duration === void 0) return;
     if (globalThis.__splayerTouchBar) {
       try { globalThis.__splayerTouchBar.setProgress(currentTime, duration); } catch (e) {}
-    }""",
+    }
+    socketService.broadcast({""",
     ),
     (
         "歌词数据",
         """  ipcMain.on("desktop-lyric:update-data", (_, lyricData) => {
-    const lyricWin = lyricWindow.getWin();
-    if (!lyricData || !isWinAlive(lyricWin)) return;
-    lyricWin.webContents.send("desktop-lyric:update-data", lyricData);
-  });""",
+    const lyricWin = lyricWindow.getWin();""",
         """  ipcMain.on("desktop-lyric:update-data", (_, lyricData) => {
     if (globalThis.__splayerTouchBar && lyricData) {
       try {
@@ -249,10 +243,19 @@ EDITS = [
           globalThis.__splayerTouchBar.setPlaying(lyricData.playStatus);
       } catch (e) {}
     }
-    const lyricWin = lyricWindow.getWin();
-    if (!lyricData || !isWinAlive(lyricWin)) return;
-    lyricWin.webContents.send("desktop-lyric:update-data", lyricData);
-  });""",
+    const lyricWin = lyricWindow.getWin();""",
+    ),
+    (
+        "切歌清空歌词",
+        """  ipcMain.on("play-song-change", (_, options) => {
+    socketService.broadcast({
+      type: "song-change",""",
+        """  ipcMain.on("play-song-change", (_, options) => {
+    if (globalThis.__splayerTouchBar) {
+      try { globalThis.__splayerTouchBar.clearLyric(); } catch (e) {}
+    }
+    socketService.broadcast({
+      type: "song-change",""",
     ),
 ]
 
@@ -262,30 +265,29 @@ def main():
         print(__doc__)
         return 1
 
-    src_path = sys.argv[1]
-    dst_path = sys.argv[2]
+    src_path, dst_path = sys.argv[1], sys.argv[2]
 
     if not os.path.exists(src_path):
-        print(f"✗ 找不到 {src_path}")
+        print(f"\u2717 \u627e\u4e0d\u5230 {src_path}")
         return 1
 
     code = open(src_path, encoding="utf-8").read()
 
     if "__splayerTouchBar" in code:
-        print("! 这个文件已经打过补丁了")
+        print("! \u8fd9\u4e2a\u6587\u4ef6\u5df2\u7ecf\u6253\u8fc7\u8865\u4e01\u4e86")
         return 2
 
     for name, old, new in EDITS:
         if old not in code:
-            print(f"✗ 改动「{name}」定位失败")
-            print("  目标版本可能不是 SPlayer 3.1.1，请参考 docs/INJECT.md 手工注入")
+            print(f"\u2717 \u6539\u52a8\u300c{name}\u300d\u5b9a\u4f4d\u5931\u8d25")
+            print("  \u76ee\u6807\u7248\u672c\u53ef\u80fd\u4e0d\u662f SPlayer 3.1.1")
             return 1
         code = code.replace(old, new, 1)
-        print(f"✓ {name}")
+        print(f"\u2713 {name}")
 
     open(dst_path, "w", encoding="utf-8").write(code)
-    print(f"\n✓ 已写入 {dst_path} ({len(code)} 字节)")
-    print("\n下一步:")
+    print(f"\n\u2713 \u5df2\u5199\u5165 {dst_path} ({len(code)} \u5b57\u8282)")
+    print(f"\n\u4e0b\u4e00\u6b65:")
     print(f"  python3 rebuild_asar.py app.asar.orig {dst_path} app.asar.new")
     return 0
 

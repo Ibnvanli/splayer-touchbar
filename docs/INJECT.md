@@ -1,9 +1,9 @@
 # 注入详解
 
-一共五处改动。
+一共六处改动。
 
 - **自动**：`python3 patch/inject.py index.js index.patched.js`
-- **手工**：按下面五节逐处改（换版本时用得上）
+- **手工**：按下面六节逐处改（换版本时用得上）
 
 ## 前提
 
@@ -232,4 +232,36 @@ grep -n 'desktop-lyric:request-data' index.js
 ```bash
 npx asar extract app.asar extracted
 grep -oE 'ipcRenderer\.on\("[^"]+"' extracted/out/renderer/assets/*.js | sort -u
+```
+
+## 改动 6：切歌时清空歌词
+
+新歌歌词加载前，上一首的歌词会残留在 Touch Bar 上。
+
+**查找**
+
+```javascript
+  ipcMain.on("play-song-change", (_, options) => {
+    socketService.broadcast({
+      type: "song-change",
+```
+
+**改成**
+
+```javascript
+  ipcMain.on("play-song-change", (_, options) => {
+    if (globalThis.__splayerTouchBar) {
+      try { globalThis.__splayerTouchBar.clearLyric(); } catch (e) {}
+    }
+    socketService.broadcast({
+      type: "song-change",
+```
+
+`clearLyric` 方法定义在 TouchBar 的 tbApi 里。
+
+## 验证注入是否成功
+
+```bash
+grep -c "__splayerTouchBar" index.patched.js    # 应 >= 9
+grep -c "clearLyric" index.patched.js           # 应 >= 2
 ```
